@@ -33,6 +33,13 @@ const SCROLL_SPEED = 50;
 const PLAYER_SPEED = 200;
 const STAR_SIZE = 20;
 let scrollSpeed = SCROLL_SPEED;
+const INITIAL_DOWN_TIME = 8000;
+const MIN_PLATFORMS_TOTAL = 12;
+const MAX_PLATFORMS_TOTAL = 18;
+const ABOVE_MIN = 2;
+const VIEW_MARGIN = 120;
+const SPACING_BASE = 80;
+const SPACING_VAR = 40;
 
 let score = 0;
 let gameOver = false;
@@ -58,6 +65,29 @@ const player = {
 
 let platforms = [];
 let keys = {};
+let jumpRequested = false;
+let lastJumpTime = 0;
+const JUMP_COOLDOWN_MS = 250;
+const PLATFORM_SCORE_COOLDOWN = 300;
+let currentPlatform = null;
+
+function initializePlatforms(){
+    platforms = [];
+    const underX = canvas.width/2 - PLATFORM_WIDTH/2;
+    const underY = player.y + player.height;
+    createPlatform(underX, underY, false);
+    const aboveX = Math.random() * (canvas.width - PLATFORM_WIDTH);
+    const aboveY = player.y - 150;
+    createPlatform(aboveX, aboveY, Math.random() < 0.2);
+    let lowestY = platforms.reduce((maxY,p)=>p.y>maxY?p.y:maxY,-Infinity);
+    for(let i=0;i<8;i++){
+        const newX = Math.random() * (canvas.width - PLATFORM_WIDTH);
+        const newY = lowestY + (80 + Math.random() * 40);
+        const isDangerous = Math.random() < 0.2;
+        createPlatform(newX, newY, isDangerous);
+        lowestY = newY;
+    }
+}
 
 // 初始化第一個平台
 platforms.push({
@@ -87,7 +117,8 @@ function createPlatform(x, y, isDangerous) {
         hasStar: hasStar,
         starCollected: false,
         starOffsetX: starOffsetX,
-        starOffsetY: starOffsetY
+        starOffsetY: starOffsetY,
+        lastScoreTime: 0
     });
 }
 
@@ -104,22 +135,9 @@ function resetGame() {
     score = 0;
     gameOver = false;
     showInstruction = false;
-    scrollDirection = 1; // 開始時向下
-    directionChangeTimer = Date.now() + MIN_DIRECTION_TIME + Math.random() * (MAX_DIRECTION_TIME - MIN_DIRECTION_TIME);
-    
-    // 初始化第一個平台
-    platforms.push({
-        x: canvas.width / 2 - PLATFORM_WIDTH / 2,
-        y: canvas.height - 100,
-        width: PLATFORM_WIDTH,
-        height: PLATFORM_HEIGHT,
-        isDangerous: false,
-        touched: false,
-        hasStar: false,
-        starCollected: false,
-        starOffsetX: 0,
-        starOffsetY: 0
-    });
+    scrollDirection = 1;
+    directionChangeTimer = Date.now() + INITIAL_DOWN_TIME;
+    initializePlatforms();
 }
 
 function checkDirectionChange() {
@@ -135,24 +153,20 @@ function checkDirectionChange() {
 
 window.addEventListener('keydown', (e) => {
     keys[e.key] = true;
-    
-    // 處理Enter鍵用於指令畫面
     if (showInstruction && e.key === 'Enter') {
         showInstruction = false;
-        keys[e.key] = false; // 重置按鍵以防止立即動作
+        keys[e.key] = false;
     }
-    
-    // 跳躍控制
     if (!showInstruction && !gameOver && e.key === ' ') {
-        if (player.canJump) {
-            player.vy = player.jumpPower;
-            player.canJump = false;
-        }
+        jumpRequested = true;
     }
 });
 
 window.addEventListener('keyup', (e) => {
     keys[e.key] = false;
+    if (e.key === ' ') {
+        jumpRequested = false;
+    }
 });
 
 function update() {
@@ -187,12 +201,8 @@ function update() {
     player.x += player.vx * (1 / 60);
     player.y += player.vy * (1 / 60);
     
-    // 重力 - 根據捲動方向調整
-    if (scrollDirection === 1) { // 向下捲動時，正常重力
-        player.vy += 20;
-    } else { // 向上捲動時，反重力
-        player.vy -= 15;
-    }
+    // 重力 - 統一為正常向下重力（保持角色站在平台上）
+    player.vy += 20;
 
     // 速度調整 - 每10分加速一次
     const speedMultiplier = 1 + Math.floor(score / 10) * 0.5;
@@ -203,51 +213,31 @@ function update() {
         p.y -= scrollSpeed * scrollDirection * (1 / 60);
     });
 
-    // 碰撞檢測
+    const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
     player.canJump = false;
     platforms.forEach(p => {
-        // 向下捲動時的碰撞檢測
-        if (scrollDirection === 1) {
-            if (player.x < p.x + p.width &&
-                player.x + player.width > p.x &&
-                player.y + player.height > p.y &&
-                player.y + player.height < p.y + p.height + 10 &&
-                player.vy > 0) {
-                player.vy = 0;
-                player.y = p.y - player.height;
-                player.canJump = true;
-                if (p.isDangerous) {
-                    setTimeout(() => {
-                        platforms = platforms.filter(platform => platform !== p);
-                    }, 500);
-                }
-                if (!p.touched) {
-                    score++;
-                    p.touched = true;
-                }
+        if (player.x < p.x + p.width &&
+            player.x + player.width > p.x &&
+            player.y + player.height > p.y &&
+            player.y + player.height < p.y + p.height + 20 &&
+            player.vy > 0) {
+            player.vy = 0;
+            player.y = p.y - player.height;
+            player.canJump = true;
+            if (p.isDangerous) {
+                setTimeout(() => {
+                    platforms = platforms.filter(platform => platform !== p);
+                }, 500);
             }
-        } else { // 向上捲動時的碰撞檢測
-            if (player.x < p.x + p.width &&
-                player.x + player.width > p.x &&
-                player.y < p.y + p.height &&
-                player.y > p.y - 10 &&
-                player.vy < 0) {
-                player.vy = 0;
-                player.y = p.y + p.height;
-                player.canJump = true;
-                if (p.isDangerous) {
-                    setTimeout(() => {
-                        platforms = platforms.filter(platform => platform !== p);
-                    }, 500);
-                }
-                if (!p.touched) {
+            if (currentPlatform !== p) {
+                if (!p.lastScoreTime || (now - p.lastScoreTime) >= PLATFORM_SCORE_COOLDOWN) {
                     score++;
                     p.touched = true;
+                    p.lastScoreTime = now;
                 }
+                currentPlatform = p;
             }
         }
-
-        // 星星碰撞 (+2分)
         if (p.hasStar && !p.starCollected) {
             const sx = p.x + p.starOffsetX;
             const sy = p.y + p.starOffsetY;
@@ -261,27 +251,48 @@ function update() {
         }
     });
 
-    // 平台生成
+    if (jumpRequested && player.canJump && (now - lastJumpTime) >= JUMP_COOLDOWN_MS) {
+        player.vy = player.jumpPower;
+        player.canJump = false;
+        lastJumpTime = now;
+        jumpRequested = false;
+        currentPlatform = null;
+    }
+
+    // 平台生成（自適應）：確保上方至少兩台，並根據捲動方向補齊並控制總量
     if (!showInstruction) {
-        if (scrollDirection === 1) { // 向下捲動時，平台向上移，需在底部生成新平台
-            while (platforms.length < 10) {
-                // 找最下方的平台 (y最大)
-                let highestPlatform = platforms.reduce((highest, p) => p.y > highest ? p.y : highest, -Infinity);
-                let newX = Math.random() * (canvas.width - PLATFORM_WIDTH);
-                // 在最下方平台之下生成 (y增加)
-                let newY = highestPlatform + 100 + Math.random() * 50;
-                let isDangerous = Math.random() < 0.2;
+        const aboveThreshold = player.y - SPACING_BASE;
+        let aboveCount = platforms.reduce((acc,p)=> acc + (p.y < aboveThreshold ? 1 : 0), 0);
+        for (let i = aboveCount; i < ABOVE_MIN; i++) {
+            const newXTop = Math.random() * (canvas.width - PLATFORM_WIDTH);
+            const newYTop = aboveThreshold - (SPACING_BASE + Math.random() * SPACING_VAR) * (i + 1);
+            const isDangerousTop = Math.random() < 0.2;
+            createPlatform(newXTop, newYTop, isDangerousTop);
+        }
+
+        if (scrollDirection === 1) {
+            while (platforms.length < MIN_PLATFORMS_TOTAL) {
+                const lowestY = platforms.reduce((maxY, p) => p.y > maxY ? p.y : maxY, -Infinity);
+                const newX = Math.random() * (canvas.width - PLATFORM_WIDTH);
+                const newY = lowestY + (SPACING_BASE + Math.random() * SPACING_VAR);
+                const isDangerous = Math.random() < 0.2;
                 createPlatform(newX, newY, isDangerous);
             }
-        } else { // 向上捲動時，平台向下移，需在頂部生成新平台
-            while (platforms.length < 10) {
-                // 找最上方的平台 (y最小)
-                let lowestPlatform = platforms.reduce((lowest, p) => p.y < lowest ? p.y : lowest, Infinity);
-                let newX = Math.random() * (canvas.width - PLATFORM_WIDTH);
-                // 在最上方平台之上生成 (y減少)
-                let newY = lowestPlatform - 100 - Math.random() * 50;
-                let isDangerous = Math.random() < 0.2;
+        } else {
+            while (platforms.length < MIN_PLATFORMS_TOTAL) {
+                const highestY = platforms.reduce((minY, p) => p.y < minY ? p.y : minY, Infinity);
+                const newX = Math.random() * (canvas.width - PLATFORM_WIDTH);
+                const newY = highestY - (SPACING_BASE + Math.random() * SPACING_VAR);
+                const isDangerous = Math.random() < 0.2;
                 createPlatform(newX, newY, isDangerous);
+            }
+        }
+
+        if (platforms.length > MAX_PLATFORMS_TOTAL) {
+            platforms = platforms.filter(p => p.y > -VIEW_MARGIN - PLATFORM_HEIGHT && p.y < canvas.height + VIEW_MARGIN);
+            if (platforms.length > MAX_PLATFORMS_TOTAL) {
+                platforms.sort((a,b)=> Math.abs(a.y - player.y) - Math.abs(b.y - player.y));
+                platforms = platforms.slice(0, MAX_PLATFORMS_TOTAL);
             }
         }
     }
@@ -311,28 +322,16 @@ function draw() {
     // 繪製背景
     ctx.drawImage(backgroundImgNew, 0, 0, canvas.width, canvas.height);
 
-    // 繪製玩家
+    // 繪製玩家（簡化）：僅依速度判斷動畫，不考慮捲動方向
     let playerImg;
-    if (scrollDirection === 1) { // 向下捲動時的動畫
-        if (player.vy < -1) { // 跳躍 (向上)
-            playerImg = playerJumpImg;
-        } else if (player.vy > 1) { // 落地/掉落 (向下)
-            playerImg = playerFloorImg;
-        } else if (player.vx !== 0) { // 行走
-            playerImg = (Date.now() % 400 < 200) ? playerWalkAImg : playerWalkBImg;
-        } else { // 靜止
-            playerImg = playerFrontImg;
-        }
-    } else { // 向上捲動時的動畫
-        if (player.vy > 1) { // 跳躍 (向下)
-            playerImg = playerJumpImg;
-        } else if (player.vy < -1) { // 落地/掉落 (向上)
-            playerImg = playerFloorImg;
-        } else if (player.vx !== 0) { // 行走
-            playerImg = (Date.now() % 400 < 200) ? playerWalkAImg : playerWalkBImg;
-        } else { // 靜止
-            playerImg = playerFrontImg;
-        }
+    if (player.vy < -1) {
+        playerImg = playerJumpImg;
+    } else if (player.vy > 1) {
+        playerImg = playerFloorImg;
+    } else if (player.vx !== 0) {
+        playerImg = (Date.now() % 400 < 200) ? playerWalkAImg : playerWalkBImg;
+    } else {
+        playerImg = playerFrontImg;
     }
     
     // 動態計算寬度
@@ -357,7 +356,19 @@ function draw() {
     platforms.forEach(p => {
         const blockImg = p.isDangerous ? dangerousBlockImg : normalBlockImg;
         ctx.drawImage(blockImg, p.x, p.y, PLATFORM_WIDTH, PLATFORM_HEIGHT);
-        
+        if (p === currentPlatform) {
+            ctx.strokeStyle = '#ffeb3b';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(p.x, p.y, PLATFORM_WIDTH, PLATFORM_HEIGHT);
+        }
+        // 已踩過平台綠色半透明標記
+        if (p.touched) {
+            ctx.save();
+            ctx.globalAlpha = 0.3;
+            ctx.fillStyle = '#00ff00';
+            ctx.fillRect(p.x, p.y, PLATFORM_WIDTH, PLATFORM_HEIGHT);
+            ctx.restore();
+        }
         // 繪製星星（如果存在且未被收集）
         if (p.hasStar && !p.starCollected) {
             const sx = p.x + p.starOffsetX;
@@ -366,15 +377,25 @@ function draw() {
         }
     });
 
-    // 繪製分數
     ctx.fillStyle = 'white';
     ctx.font = '24px Arial';
     ctx.fillText('Score: ' + score, 10, 30);
-    
-    // 繪製捲動方向指示器
     ctx.fillStyle = scrollDirection === 1 ? 'red' : 'blue';
     ctx.font = '20px Arial';
     ctx.fillText('Direction: ' + (scrollDirection === 1 ? 'DOWN' : 'UP'), 10, 60);
+    const tNow = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    const remainSec = Math.max(0, Math.ceil((directionChangeTimer - tNow)/1000));
+    ctx.fillStyle = 'white';
+    ctx.font = '16px Arial';
+    ctx.fillText('Switch in: ' + remainSec + 's', 10, 82);
+    ctx.fillStyle = 'white';
+    ctx.font = '16px Arial';
+    ctx.fillText('canJump: ' + (player.canJump ? 'true' : 'false'), 10, 82);
+    ctx.fillText('vy: ' + Math.round(player.vy), 10, 100);
+    const totalPlatforms = platforms.length;
+    const touchedPlatforms = platforms.reduce((acc,p)=>acc + (p.touched?1:0), 0);
+    ctx.fillText('Platforms: ' + totalPlatforms, 10, 118);
+    ctx.fillText('Touched: ' + touchedPlatforms, 10, 136);
 
     if (gameOver) {
         const targetH = 200;
